@@ -23,6 +23,12 @@ interface Fish {
   depth: number;           // 0 = foreground, 1 = far background
   flash: number;           // bioluminescent flash intensity (0–1), decays per frame
   trail: { x: number; y: number }[];
+  // Population dynamics
+  foodEaten: number;       // sharks: kills tracked for reproduction
+  lastAteAt: number;       // sharks: timestamp of last meal (starvation timer)
+  dead: boolean;           // flagged for deferred removal
+  spawnedAt: number;       // timestamp for fade-in effect
+  lastReproductionAt?: number; // cooldown between reproductions
 }
 
 interface ConnectionPulse {
@@ -43,6 +49,7 @@ interface Leviathan {
   body: { x: number; y: number; z: number }[];  // trailing body segments with depth
   z: number;           // current depth (0 = close/large, 1 = far/small)
   zVel: number;        // depth velocity
+  lastAteAt: number;   // timestamp of last meal (hunger slowdown)
 }
 
 export interface ParticleFieldProps {
@@ -54,8 +61,8 @@ export interface ParticleFieldProps {
 // Constants
 // =====================================================================
 
-const FISH_COUNT = 200;
-const CONNECTION_DISTANCE = 150;
+const FISH_COUNT = 120;
+const CONNECTION_DISTANCE = 80;
 const CONNECTION_OPACITY = 0.06;
 const MOUSE_THROTTLE_MS = 16;
 
@@ -68,7 +75,7 @@ const SCATTER_DURATION_MS = 1000;
 const SCATTER_FORCE_MULTIPLIER = 3.5;
 
 // Sharks
-const SHARK_COUNT = 7;
+const SHARK_COUNT = 4;
 const SHARK_AVOIDANCE_RADIUS = 120;
 const SHARK_AVOIDANCE_FORCE = 0.08;
 
@@ -86,8 +93,8 @@ const BOID_SCATTER_CHANCE = 0.003;
 // Shark hunting
 const SHARK_PERCEPTION = 300;
 const SHARK_STEER_FORCE = 0.015;
-const SHARK_CRUISE_SPEED = 0.5;
-const SHARK_CHARGE_SPEED = 0.8;
+const SHARK_CRUISE_SPEED = 0.7;
+const SHARK_CHARGE_SPEED = 1.1;
 
 // Shark pack hunting
 const SHARK_PACK_RADIUS = 250;          // sharks within this form a pack
@@ -119,6 +126,19 @@ const DEPTH_RADIUS_SCALE = 0.5;   // deepest particles are 50% size
 const PULSE_CHANCE = 0.0015;
 const PULSE_SPEED = 0.025;
 const MAX_PULSES = 8;
+
+// Population dynamics
+const FISH_MAX_POPULATION = 300;
+const SHARK_MAX_POPULATION = 10;
+const FISH_REPRODUCTION_CHANCE = 0.0008;     // per-fish per-frame chance
+const FISH_SCHOOL_MIN_NEIGHBORS = 5;         // must have this many neighbors to reproduce
+const FISH_REPRODUCTION_COOLDOWN = 3000;     // ms between spawns per fish
+const EAT_COLLISION_RADIUS_SHARK = 10;       // shark eats fish within this px
+const EAT_COLLISION_RADIUS_LEVIATHAN = 25;   // leviathan eats fish/sharks within HEAD only
+const SHARK_FOOD_TO_REPRODUCE = 5;           // kills needed before shark can reproduce
+const SHARK_STARVE_TIME = 45000;             // ms without eating before shark dies
+const SHARK_MIN_SURVIVORS = 2;               // last N sharks are immune to starvation
+const SPAWN_FADE_DURATION = 1500;            // ms for new creature fade-in
 
 // Leviathan (world event — apex predator)
 const LEVIATHAN_SPAWN_INTERVAL = 1800;       // ~30s at 60fps
@@ -171,6 +191,36 @@ function createFish(width: number, height: number): Fish {
     depth,
     flash: 0,
     trail: [],
+    foodEaten: 0,
+    lastAteAt: Date.now(),
+    dead: false,
+    spawnedAt: Date.now(),
+  };
+}
+
+function spawnFishNear(parent: Fish): Fish {
+  const depth = parent.depth + (Math.random() - 0.5) * 0.1;
+  const clampedDepth = Math.max(0, Math.min(1, depth));
+  const baseAlpha = (0.3 + Math.random() * 0.5) * (1 - clampedDepth * (1 - DEPTH_ALPHA_SCALE));
+  const colorIdx = Math.floor(Math.random() * FISH_COLORS.length);
+  return {
+    x: parent.x + (Math.random() - 0.5) * 20,
+    y: parent.y + (Math.random() - 0.5) * 20,
+    vx: parent.vx + (Math.random() - 0.5) * 0.3,
+    vy: parent.vy + (Math.random() - 0.5) * 0.3,
+    radius: (1 + Math.random() * 2) * (1 - clampedDepth * (1 - DEPTH_RADIUS_SCALE)),
+    color: FISH_COLORS[colorIdx],
+    alpha: 0, // starts invisible, fades in
+    baseAlpha,
+    pulseSpeed: 0.005 + Math.random() * 0.015,
+    pulseOffset: Math.random() * Math.PI * 2,
+    depth: clampedDepth,
+    flash: 0,
+    trail: [],
+    foodEaten: 0,
+    lastAteAt: Date.now(),
+    dead: false,
+    spawnedAt: Date.now(),
   };
 }
 
@@ -193,6 +243,35 @@ function createShark(width: number, height: number, index: number): Fish {
     depth: 0,
     flash: 0,
     trail: [],
+    foodEaten: 0,
+    lastAteAt: Date.now(),
+    dead: false,
+    spawnedAt: Date.now(),
+  };
+}
+
+function spawnSharkNear(parent: Fish): Fish {
+  const baseAlpha = 0.5 + Math.random() * 0.3;
+  const colorIdx = Math.floor(Math.random() * SHARK_COLORS.length);
+  return {
+    x: parent.x + (Math.random() - 0.5) * 30,
+    y: parent.y + (Math.random() - 0.5) * 30,
+    vx: parent.vx + (Math.random() - 0.5) * 0.2,
+    vy: parent.vy + (Math.random() - 0.5) * 0.2,
+    radius: 4 + Math.random() * 3,
+    color: SHARK_COLORS[colorIdx],
+    alpha: 0, // starts invisible, fades in
+    baseAlpha,
+    pulseSpeed: 0.008 + Math.random() * 0.01,
+    pulseOffset: Math.random() * Math.PI * 2,
+    isShark: true,
+    depth: 0,
+    flash: 0,
+    trail: [],
+    foodEaten: 0,
+    lastAteAt: Date.now(),
+    dead: false,
+    spawnedAt: Date.now(),
   };
 }
 
@@ -329,6 +408,7 @@ export default function ParticleField({
           body: [],
           z: 0.5,
           zVel: 0,
+          lastAteAt: Date.now(),
         };
         leviathanRef.current = leviathan;
       }
@@ -340,6 +420,7 @@ export default function ParticleField({
         let closestSharkDist = Infinity;
         for (let b = 0; b < sharks.length; b++) {
           const bl = sharks[b];
+          if (bl.dead) continue;
           const dx = bl.x - leviathan.x;
           const dy = bl.y - leviathan.y;
           const dist = Math.sqrt(dx * dx + dy * dy);
@@ -394,6 +475,41 @@ export default function ParticleField({
         leviathan.x += leviathan.vx;
         leviathan.y += leviathan.vy;
 
+        // --- Leviathan eating — HEAD ONLY ---
+        // Eat fish
+        for (let i = 0; i < fish.length; i++) {
+          const f = fish[i];
+          if (f.dead) continue;
+          const edx = f.x - leviathan.x;
+          const edy = f.y - leviathan.y;
+          const eDist = Math.sqrt(edx * edx + edy * edy);
+          if (eDist < EAT_COLLISION_RADIUS_LEVIATHAN) {
+            f.dead = true;
+            leviathan.lastAteAt = Date.now();
+            // Flash nearby fish (chain reaction feel)
+            for (let j = 0; j < fish.length; j++) {
+              if (j === i || fish[j].dead) continue;
+              const cdx = fish[j].x - f.x;
+              const cdy = fish[j].y - f.y;
+              if (Math.sqrt(cdx * cdx + cdy * cdy) < FLASH_CHAIN_RADIUS * 1.5) {
+                fish[j].flash = Math.max(fish[j].flash, 0.6);
+              }
+            }
+          }
+        }
+        // Eat sharks
+        for (let b = 0; b < sharks.length; b++) {
+          const s = sharks[b];
+          if (s.dead) continue;
+          const edx = s.x - leviathan.x;
+          const edy = s.y - leviathan.y;
+          const eDist = Math.sqrt(edx * edx + edy * edy);
+          if (eDist < EAT_COLLISION_RADIUS_LEVIATHAN) {
+            s.dead = true;
+            leviathan.lastAteAt = Date.now();
+          }
+        }
+
         // Fade in/out near edges
         const edgeDist = Math.min(leviathan.x + 60, width - leviathan.x + 60, leviathan.y + 60, height - leviathan.y + 60);
         const targetAlpha = Math.min(edgeDist / 120, 1) * 0.55;
@@ -421,6 +537,7 @@ export default function ParticleField({
       // ===========================================================
       for (let i = 0; i < fish.length; i++) {
         const p = fish[i];
+        if (p.dead) continue;
         const depthFactor = 1 - p.depth * (1 - DEPTH_SPEED_SCALE);
 
         // Store trail position
@@ -445,6 +562,7 @@ export default function ParticleField({
         for (let j = 0; j < fish.length; j++) {
           if (i === j) continue;
           const other = fish[j];
+          if (other.dead) continue;
           // Only flock with particles at similar depth
           if (Math.abs(p.depth - other.depth) > 0.35) continue;
           const dx = other.x - p.x;
@@ -533,6 +651,7 @@ export default function ParticleField({
         // --- Flee from sharks ---
         for (let b = 0; b < sharks.length; b++) {
           const big = sharks[b];
+          if (big.dead) continue;
           const bdx = p.x - big.x;
           const bdy = p.y - big.y;
           const bDist = Math.sqrt(bdx * bdx + bdy * bdy);
@@ -582,6 +701,7 @@ export default function ParticleField({
           for (let j = 0; j < fish.length; j++) {
             if (i === j) continue;
             const other = fish[j];
+            if (other.dead) continue;
             const cdx = other.x - p.x;
             const cdy = other.y - p.y;
             const cDist = Math.sqrt(cdx * cdx + cdy * cdy);
@@ -601,6 +721,7 @@ export default function ParticleField({
         // Cap velocity (depth-adjusted)
         const currentSpeed = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
         const isFleeing = isScattering || sharks.some(bl => {
+          if (bl.dead) return false;
           const fdx = p.x - bl.x;
           const fdy = p.y - bl.y;
           return Math.sqrt(fdx * fdx + fdy * fdy) < SHARK_AVOIDANCE_RADIUS;
@@ -634,6 +755,7 @@ export default function ParticleField({
         for (let j = i + 1; j < fish.length; j++) {
           const a = fish[i];
           const b = fish[j];
+          if (a.dead || b.dead) continue;
           // Only connect particles at similar depth
           if (Math.abs(a.depth - b.depth) > 0.3) continue;
           const dx = a.x - b.x;
@@ -701,7 +823,13 @@ export default function ParticleField({
 
       for (const idx of sortedIndices) {
         const p = fish[idx];
-        const effectiveAlpha = Math.min(p.alpha + p.flash, 1);
+        if (p.dead) continue;
+
+        // Spawn fade-in
+        const spawnAge = Date.now() - p.spawnedAt;
+        const spawnFade = spawnAge < SPAWN_FADE_DURATION ? spawnAge / SPAWN_FADE_DURATION : 1;
+
+        const effectiveAlpha = Math.min(p.alpha + p.flash, 1) * spawnFade;
         const effectiveRadius = p.radius * (1 + p.flash * 0.5); // flash makes them slightly bigger
 
         // Draw trail
@@ -741,8 +869,41 @@ export default function ParticleField({
       // ===========================================================
       // Update and draw sharks (hunter behavior)
       // ===========================================================
+      const newSharks: Fish[] = []; // buffer for shark reproduction
+
       for (let b = 0; b < sharks.length; b++) {
         const bl = sharks[b];
+        if (bl.dead) continue;
+
+        // Shark starvation — die if haven't eaten in too long (protect last N)
+        const aliveSharks = sharks.filter(s => !s.dead).length;
+        if (Date.now() - bl.lastAteAt > SHARK_STARVE_TIME && aliveSharks > SHARK_MIN_SURVIVORS) {
+          bl.dead = true;
+          continue;
+        }
+
+        // --- Shark eats fish on contact ---
+        for (let i = 0; i < fish.length; i++) {
+          const f = fish[i];
+          if (f.dead) continue;
+          const edx = f.x - bl.x;
+          const edy = f.y - bl.y;
+          const eDist = Math.sqrt(edx * edx + edy * edy);
+          if (eDist < EAT_COLLISION_RADIUS_SHARK) {
+            f.dead = true;
+            bl.foodEaten++;
+            bl.lastAteAt = Date.now();
+            // Flash nearby fish
+            for (let j = 0; j < fish.length; j++) {
+              if (j === i || fish[j].dead) continue;
+              const cdx = fish[j].x - f.x;
+              const cdy = fish[j].y - f.y;
+              if (Math.sqrt(cdx * cdx + cdy * cdy) < FLASH_CHAIN_RADIUS) {
+                fish[j].flash = Math.max(fish[j].flash, 0.5);
+              }
+            }
+          }
+        }
 
         // Ambient current (big lights feel it gently)
         bl.vx += currentX * 0.3;
@@ -755,6 +916,7 @@ export default function ParticleField({
           for (let b2 = 0; b2 < sharks.length; b2++) {
             if (b2 === b) continue;
             const other = sharks[b2];
+            if (other.dead) continue;
             if ((other.packImmuneUntil ?? 0) > Date.now()) continue;
             const rdx = bl.x - other.x;
             const rdy = bl.y - other.y;
@@ -829,6 +991,7 @@ export default function ParticleField({
 
         for (let i = 0; i < fish.length; i++) {
           const prey = fish[i];
+          if (prey.dead) continue;
           const dx = prey.x - bl.x;
           const dy = prey.y - bl.y;
           const dist = Math.sqrt(dx * dx + dy * dy);
@@ -861,6 +1024,13 @@ export default function ParticleField({
               const steerMul = 1.5; // pack hunts more aggressively
               bl.vx += (tdx / tDist) * SHARK_STEER_FORCE * steerMul;
               bl.vy += (tdy / tDist) * SHARK_STEER_FORCE * steerMul;
+            }
+
+            // Shark reproduction: pack hunting + well-fed
+            const totalSharks = sharks.filter(s => !s.dead).length + newSharks.length;
+            if (bl.foodEaten >= SHARK_FOOD_TO_REPRODUCE && totalSharks < SHARK_MAX_POPULATION) {
+              newSharks.push(spawnSharkNear(bl));
+              bl.foodEaten = 0;
             }
           } else {
             // --- Solo hunting: charge at prey centroid ---
@@ -927,7 +1097,10 @@ export default function ParticleField({
         if (bl.y > height + 40) bl.y = -40;
 
         // --- Draw big light ---
-        const blAlpha = bl.alpha;
+        // Spawn fade-in for sharks
+        const sharkSpawnAge = Date.now() - bl.spawnedAt;
+        const sharkSpawnFade = sharkSpawnAge < SPAWN_FADE_DURATION ? sharkSpawnAge / SPAWN_FADE_DURATION : 1;
+        const blAlpha = bl.alpha * sharkSpawnFade;
 
         // Organic breathing — two overlapping sine waves
         const breathe1 = Math.sin(t * bl.pulseSpeed * 1.3 + bl.pulseOffset) * 0.15;
@@ -988,6 +1161,61 @@ export default function ParticleField({
         ctx.beginPath();
         ctx.arc(gcx, gcy, coreR, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      // ===========================================================
+      // Add newly spawned sharks
+      // ===========================================================
+      if (newSharks.length > 0) {
+        sharksRef.current = sharks.concat(newSharks);
+      }
+
+      // ===========================================================
+      // Fish reproduction (schooling)
+      // ===========================================================
+      const newFish: Fish[] = [];
+      const now = Date.now();
+      const fishCount = fish.filter(f => !f.dead).length;
+
+      for (let i = 0; i < fish.length; i++) {
+        const p = fish[i];
+        if (p.dead) continue;
+
+        // Count nearby neighbors for schooling reproduction
+        let schoolNeighbors = 0;
+        for (let j = 0; j < fish.length; j++) {
+          if (i === j || fish[j].dead) continue;
+          const dx = fish[j].x - p.x;
+          const dy = fish[j].y - p.y;
+          if (Math.sqrt(dx * dx + dy * dy) < BOID_PERCEPTION) {
+            schoolNeighbors++;
+            if (schoolNeighbors >= FISH_SCHOOL_MIN_NEIGHBORS) break; // early exit
+          }
+        }
+
+        if (
+          schoolNeighbors >= FISH_SCHOOL_MIN_NEIGHBORS &&
+          Math.random() < FISH_REPRODUCTION_CHANCE &&
+          (p.lastReproductionAt === undefined || now - p.lastReproductionAt > FISH_REPRODUCTION_COOLDOWN) &&
+          fishCount + newFish.length < FISH_MAX_POPULATION
+        ) {
+          newFish.push(spawnFishNear(p));
+          p.lastReproductionAt = now;
+        }
+      }
+
+      if (newFish.length > 0) {
+        fishRef.current = fish.concat(newFish);
+      }
+
+      // ===========================================================
+      // Dead creature removal (reverse iterate for safe splice)
+      // ===========================================================
+      for (let i = fishRef.current.length - 1; i >= 0; i--) {
+        if (fishRef.current[i].dead) fishRef.current.splice(i, 1);
+      }
+      for (let i = sharksRef.current.length - 1; i >= 0; i--) {
+        if (sharksRef.current[i].dead) sharksRef.current.splice(i, 1);
       }
 
       // ===========================================================
