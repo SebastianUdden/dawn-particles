@@ -1,0 +1,105 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg-primary: #0a0a1a;
+    --bg-surface: #12122a;
+    --bg-card: #1a1a3e;
+    --border-subtle: #2a2a5a;
+    --neon-blue: #00d4ff;
+    --neon-purple: #7b2ff7;
+    --neon-pink: #ff2d95;
+    --neon-green: #00ff88;
+    --neon-orange: #ff6b35;
+  }
+
+  body {
+    background: var(--bg-primary);
+    color: #e0e0f0;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-subtle) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--border-subtle);
+    border-radius: 3px;
+  }
+}
+
+@layer components {
+  .glass {
+    background: rgba(26, 26, 62, 0.6);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .glass-hover:hover {
+    background: rgba(26, 26, 62, 0.8);
+    border-color: rgba(255, 255, 255, 0.15);
+  }
+
+  .glow-blue {
+    box-shadow: 0 0 20px rgba(0, 212, 255, 0.15), 0 0 60px rgba(0, 212, 255, 0.05);
+  }
+
+  .glow-purple {
+    box-shadow: 0 0 20px rgba(123, 47, 247, 0.15), 0 0 60px rgba(123, 47, 247, 0.05);
+  }
+
+  .glow-pink {
+    box-shadow: 0 0 20px rgba(255, 45, 149, 0.15), 0 0 60px rgba(255, 45, 149, 0.05);
+  }
+
+  .glow-green {
+    box-shadow: 0 0 20px rgba(0, 255, 136, 0.15), 0 0 60px rgba(0, 255, 136, 0.05);
+  }
+
+  .glow-orange {
+    box-shadow: 0 0 20px rgba(255, 107, 53, 0.15), 0 0 60px rgba(255, 107, 53, 0.05);
+  }
+
+  .text-gradient {
+    background: linear-gradient(135deg, var(--neon-blue), var(--neon-purple), var(--neon-pink));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+
+  .bg-grid {
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+
+  .bg-radial-glow {
+    background: radial-gradient(ellipse at 50% 0%, rgba(123, 47, 247, 0.15) 0%, transparent 60%);
+  }
+}
+
+/* StatusPulse radar-ping animation — pure CSS for zero JS overhead */
+@keyframes status-ping {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.5;
+  }
+  80%, 100% {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}

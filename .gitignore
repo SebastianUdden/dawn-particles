@@ -1,0 +1,8 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+
+# Agent status files (written by demo-writer / real agents at runtime)
+.agent-status/
