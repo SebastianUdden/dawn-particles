@@ -29,6 +29,9 @@ interface Fish {
   dead: boolean;           // flagged for deferred removal
   spawnedAt: number;       // timestamp for fade-in effect
   lastReproductionAt?: number; // cooldown between reproductions
+  // Migration
+  migratingDir?: number;       // -1 = leftward, 1 = rightward, 0/undefined = none
+  migratingUntil?: number;     // timestamp when migration ends
 }
 
 interface ConnectionPulse {
@@ -90,6 +93,14 @@ const BOID_BASE_DAMPING = 0.998;
 const BOID_MAX_SPEED = 0.7;
 const BOID_SCATTER_CHANCE = 0.003;
 
+// Migration
+const MIGRATION_MIN_SCHOOL = 4;           // min neighbors to trigger migration
+const MIGRATION_BASE_CHANCE = 0.00002;    // base per-frame chance
+const MIGRATION_CHANCE_PER_NEIGHBOR = 0.000015; // extra chance per neighbor
+const MIGRATION_PULL = 0.006;             // horizontal force during migration
+const MIGRATION_SPEED_MULT = 0.55;        // migrating fish move slower
+const MIGRATION_SPREAD_RADIUS = 70;       // spread migration call to nearby fish
+
 // Shark hunting
 const SHARK_PERCEPTION = 300;
 const SHARK_STEER_FORCE = 0.015;
@@ -133,11 +144,13 @@ const SHARK_MAX_POPULATION = 10;
 const FISH_REPRODUCTION_CHANCE = 0.0008;     // per-fish per-frame chance
 const FISH_SCHOOL_MIN_NEIGHBORS = 5;         // must have this many neighbors to reproduce
 const FISH_REPRODUCTION_COOLDOWN = 3000;     // ms between spawns per fish
-const EAT_COLLISION_RADIUS_SHARK = 10;       // shark eats fish within this px
+const EAT_COLLISION_RADIUS_SHARK = 18;       // shark eats fish within this px
 const EAT_COLLISION_RADIUS_LEVIATHAN = 25;   // leviathan eats fish/sharks within HEAD only
-const SHARK_FOOD_TO_REPRODUCE = 5;           // kills needed before shark can reproduce
-const SHARK_STARVE_TIME = 45000;             // ms without eating before shark dies
-const SHARK_MIN_SURVIVORS = 2;               // last N sharks are immune to starvation
+const SHARK_FOOD_TO_REPRODUCE = 5;           // kills needed before shark can reproduce (pack)
+const SHARK_MITOSIS_FOOD = 8;               // kills needed for solo mitosis
+const SHARK_MITOSIS_CHANCE = 0.002;          // per-frame chance once well-fed
+const SHARK_STARVE_TIME = 90000;             // ms without eating before shark dies
+const SHARK_MIN_SURVIVORS = 4;               // last N sharks are immune to starvation
 const SPAWN_FADE_DURATION = 1500;            // ms for new creature fade-in
 
 // Leviathan (world event — apex predator)
@@ -611,6 +624,50 @@ export default function ParticleField({
           p.flash = Math.max(p.flash, 0.4); // small flash on breakout
         }
 
+        // --- Migration trigger ---
+        // Migration ends when fish reaches 15% from the target edge
+        let isMigrating = !!(p.migratingDir);
+        if (isMigrating) {
+          const reachedTarget = p.migratingDir === 1
+            ? p.x > width * 0.85
+            : p.x < width * 0.15;
+          if (reachedTarget) {
+            p.migratingDir = 0;
+            p.migratingUntil = 0;
+            isMigrating = false;
+          }
+        }
+        // Only trigger migration outside the 15% edge zones
+        const inEdgeZone = p.x < width * 0.15 || p.x > width * 0.85;
+        if (
+          !isMigrating &&
+          !inEdgeZone &&
+          neighborCount >= MIGRATION_MIN_SCHOOL &&
+          Math.random() < MIGRATION_BASE_CHANCE + neighborCount * MIGRATION_CHANCE_PER_NEIGHBOR
+        ) {
+          // Pick direction: migrate toward the far edge
+          const dir = p.x < width / 2 ? 1 : -1;
+          p.migratingDir = dir;
+          // Spread migration call to nearby fish
+          for (let j = 0; j < fish.length; j++) {
+            if (i === j || fish[j].dead) continue;
+            const mdx = fish[j].x - p.x;
+            const mdy = fish[j].y - p.y;
+            if (Math.sqrt(mdx * mdx + mdy * mdy) < MIGRATION_SPREAD_RADIUS) {
+              if (!fish[j].migratingDir) {
+                fish[j].migratingDir = dir;
+              }
+            }
+          }
+        }
+
+        // --- Apply migration pull ---
+        if (isMigrating && p.migratingDir) {
+          p.vx += p.migratingDir * MIGRATION_PULL;
+          // Slight vertical drift for natural look
+          p.vy += Math.sin(t * 0.005 + p.pulseOffset) * MIGRATION_PULL * 0.15;
+        }
+
         p.vx *= BOID_BASE_DAMPING;
         p.vy *= BOID_BASE_DAMPING;
 
@@ -718,7 +775,7 @@ export default function ParticleField({
           p.flash = 0;
         }
 
-        // Cap velocity (depth-adjusted)
+        // Cap velocity (depth-adjusted, slower when migrating)
         const currentSpeed = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
         const isFleeing = isScattering || sharks.some(bl => {
           if (bl.dead) return false;
@@ -726,7 +783,8 @@ export default function ParticleField({
           const fdy = p.y - bl.y;
           return Math.sqrt(fdx * fdx + fdy * fdy) < SHARK_AVOIDANCE_RADIUS;
         });
-        const maxSpeed = (isFleeing ? GRAVITY_MAX_SPEED : BOID_MAX_SPEED) * depthFactor;
+        const migrationSlowdown = isMigrating ? MIGRATION_SPEED_MULT : 1;
+        const maxSpeed = (isFleeing ? GRAVITY_MAX_SPEED : BOID_MAX_SPEED) * depthFactor * migrationSlowdown;
         if (currentSpeed > maxSpeed) {
           p.vx = (p.vx / currentSpeed) * maxSpeed;
           p.vy = (p.vy / currentSpeed) * maxSpeed;
@@ -1077,12 +1135,23 @@ export default function ParticleField({
         // Maintain speed
         const currentBlSpeed = Math.sqrt(bl.vx * bl.vx + bl.vy * bl.vy);
         const isNearPrey = closestPreyDist < SHARK_AVOIDANCE_RADIUS * 1.5;
-        const targetSpeed = isNearPrey ? SHARK_CHARGE_SPEED : SHARK_CRUISE_SPEED;
+        // Well-fed sharks slow down (up to 40% slower at SHARK_MITOSIS_FOOD)
+        const fullnessFactor = 1 - Math.min(bl.foodEaten / SHARK_MITOSIS_FOOD, 1) * 0.4;
+        const targetSpeed = (isNearPrey ? SHARK_CHARGE_SPEED : SHARK_CRUISE_SPEED) * fullnessFactor;
         if (currentBlSpeed > 0.01) {
           const speedLerp = isNearPrey ? 0.05 : 0.02;
           const lerpedSpeed = currentBlSpeed + (targetSpeed - currentBlSpeed) * speedLerp;
           bl.vx = (bl.vx / currentBlSpeed) * lerpedSpeed;
           bl.vy = (bl.vy / currentBlSpeed) * lerpedSpeed;
+        }
+
+        // Solo mitosis — well-fed shark splits independently of pack
+        if (bl.foodEaten >= SHARK_MITOSIS_FOOD && Math.random() < SHARK_MITOSIS_CHANCE) {
+          const totalSharksNow = sharks.filter(s => !s.dead).length + newSharks.length;
+          if (totalSharksNow < SHARK_MAX_POPULATION) {
+            newSharks.push(spawnSharkNear(bl));
+            bl.foodEaten = 0;
+          }
         }
 
         bl.x += bl.vx;
@@ -1195,7 +1264,7 @@ export default function ParticleField({
 
         if (
           schoolNeighbors >= FISH_SCHOOL_MIN_NEIGHBORS &&
-          Math.random() < FISH_REPRODUCTION_CHANCE &&
+          Math.random() < FISH_REPRODUCTION_CHANCE * (p.migratingDir ? 1.5 : 1) &&
           (p.lastReproductionAt === undefined || now - p.lastReproductionAt > FISH_REPRODUCTION_COOLDOWN) &&
           fishCount + newFish.length < FISH_MAX_POPULATION
         ) {

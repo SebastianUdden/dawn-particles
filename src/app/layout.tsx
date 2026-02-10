@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Agent Command Center",
-  description: "Real-time agent activity dashboard",
+  title: "Dawn Particles",
+  description: "An ambient ocean of glowing particles slowly waking with the dawn.",
 };
 
 export default function RootLayout({
