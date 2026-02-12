@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Script from "next/script";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -13,6 +14,14 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="dark">
+      <head>
+        <Script
+          defer
+          src="https://inbound-production-4aac.up.railway.app/t.js"
+          data-token="fc6dcbeace81d9aa01439a1d28390215bdd2e9b5128998be"
+          strategy="afterInteractive"
+        />
+      </head>
       <body className="antialiased min-h-screen bg-dark-bg bg-grid bg-radial-glow">
         {children}
       </body>
