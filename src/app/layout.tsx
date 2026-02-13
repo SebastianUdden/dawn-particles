@@ -18,7 +18,7 @@ export default function RootLayout({
         <Script
           defer
           src="https://inbound-production-4aac.up.railway.app/t.js"
-          data-token="fc6dcbeace81d9aa01439a1d28390215bdd2e9b5128998be"
+          data-token="811dc665311dc424dbf6f062a8d419294ef49f0ea5a5d403"
           strategy="afterInteractive"
         />
       </head>
